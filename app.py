@@ -35,6 +35,10 @@ conn.execute("""
 INSERT OR IGNORE INTO settings (setting_key, setting_value)
 VALUES ('monthly_budget', 10000)
 """)
+conn.execute("""
+INSERT OR IGNORE INTO settings (setting_key, setting_value)
+VALUES ('savings_goal', 5000)
+""")
 conn.commit()
 
 CATEGORIES = [
@@ -152,7 +156,94 @@ with st.sidebar.expander("💰 Monthly Budget", expanded=True):
             conn.commit()
             st.success("Budget saved!")
             st.rerun()
+# ---------- CATEGORY-WISE BUDGET ----------
+with st.sidebar.expander("📂 Category-wise Budget"):
+    with st.form("category_budget_form_new"):
+        category_budgets = {}
 
+        for category in CATEGORIES:
+            budget_row = conn.execute(
+                "SELECT setting_value FROM settings WHERE setting_key = ?",
+                (f"budget_{category}",)
+            ).fetchone()
+
+            current_category_budget = (
+                float(budget_row[0]) if budget_row else 0.0
+            )
+
+            category_budgets[category] = st.number_input(
+                f"{category} budget (₹)",
+                min_value=0.0,
+                value=current_category_budget,
+                step=100.0,
+                key=f"budget_input_{category}"
+            )
+
+        save_category_budgets = st.form_submit_button(
+            "Save Category Budgets"
+        )
+
+        if save_category_budgets:
+            for category, amount in category_budgets.items():
+                conn.execute("""
+                    INSERT INTO settings (setting_key, setting_value)
+                    VALUES (?, ?)
+                    ON CONFLICT(setting_key)
+                    DO UPDATE SET setting_value = excluded.setting_value
+                """, (f"budget_{category}", amount))
+
+            conn.commit()
+            st.success("Category budgets saved!")
+            st.rerun()
+# ---------- SAVINGS GOAL ----------
+savings_row = conn.execute("""
+SELECT setting_value FROM settings
+WHERE setting_key = 'savings_goal'
+""").fetchone()
+
+savings_goal = float(savings_row[0]) if savings_row else 5000.0
+
+saved_row = conn.execute("""
+SELECT setting_value FROM settings
+WHERE setting_key = 'amount_saved'
+""").fetchone()
+
+amount_saved = float(saved_row[0]) if saved_row else 0.0
+
+with st.sidebar.expander("🎯 Savings Goal", expanded=False):
+    with st.form("savings_form"):
+        new_goal = st.number_input(
+            "Monthly savings target (₹)",
+            min_value=1.0,
+            value=savings_goal,
+            step=500.0
+        )
+
+        new_saved = st.number_input(
+            "Amount saved so far (₹)",
+            min_value=0.0,
+            value=amount_saved,
+            step=500.0
+        )
+
+        save_savings = st.form_submit_button("Save Savings")
+
+        if save_savings:
+            conn.execute("""
+                INSERT OR REPLACE INTO settings
+                (setting_key, setting_value)
+                VALUES ('savings_goal', ?)
+            """, (new_goal,))
+
+            conn.execute("""
+                INSERT OR REPLACE INTO settings
+                (setting_key, setting_value)
+                VALUES ('amount_saved', ?)
+            """, (new_saved,))
+
+            conn.commit()
+            st.success("Savings goal saved!")
+            st.rerun()
 # ---------- ADD EXPENSE ----------
 st.sidebar.header("➕ Add New Expense")
 
@@ -199,17 +290,49 @@ else:
     monthly_spending = float(month_df["amount"].sum())
     remaining_budget = monthly_budget - monthly_spending
     # Previous Month Spending
-previous_month = today - pd.DateOffset(months=1)
+    previous_month = today - pd.DateOffset(months=1)
 
-previous_month_df = df[
+    previous_month_df = df[
     (df["expense_date"].dt.month == previous_month.month) &
     (df["expense_date"].dt.year == previous_month.year)
-]
+    ]
 
-previous_month_spending = float(previous_month_df["amount"].sum())
+    previous_month_spending = float(previous_month_df["amount"].sum())
 
-# Monthly Spending Difference
-spending_difference = monthly_spending - previous_month_spending
+    # Monthly Spending Difference
+    spending_difference = monthly_spending - previous_month_spending
+    # Monthly Spending Comparison
+    st.subheader("📊 Monthly Spending Comparison")
+
+    comp1, comp2, comp3, comp4 = st.columns(4)
+
+    percentage_change = (
+    (spending_difference / previous_month_spending) * 100
+    if previous_month_spending > 0 else 0
+    )
+
+    comp1.metric(
+            "Previous Month",
+            f"₹{previous_month_spending:,.2f}"
+        )
+
+    comp2.metric(
+            "Current Month",
+            f"₹{monthly_spending:,.2f}"
+        )
+
+    comp3.metric(
+            "Spending Difference",
+            f"₹{spending_difference:,.2f}",
+            delta=f"{spending_difference:,.2f}",
+            delta_color="inverse"
+        )
+    comp4.metric(
+        "Change vs Previous",
+        f"{percentage_change:+.1f}%",
+        delta=f"{percentage_change:+.1f}%",
+        delta_color="inverse"
+    )
     # ---------- SUMMARY CARDS ----------
     st.subheader("📊 Financial Overview")
 
@@ -232,23 +355,37 @@ spending_difference = monthly_spending - previous_month_spending
             st.warning("You have used at least 80% of your monthly budget.")
         else:
             st.success("Your spending is within your monthly budget.")
-    # Monthly Spending Comparison
-st.subheader("📈 Monthly Spending Comparison")
+        # ---------- SAVINGS GOAL TRACKER ----------
+    savings_row = conn.execute("""
+        SELECT setting_value FROM settings
+        WHERE setting_key = 'savings_goal'
+    """).fetchone()
+    savings_goal = float(savings_row[0]) if savings_row else 5000.0
 
-col1, col2 = st.columns(2)
+    saved_row = conn.execute("""
+        SELECT setting_value FROM settings
+        WHERE setting_key = 'amount_saved'
+    """).fetchone()
+    amount_saved = float(saved_row[0]) if saved_row else 0.0
 
-with col1:
-    st.metric(
-        "Previous Month Spending",
-        f"₹{previous_month_spending:,.2f}"
-    )
+    st.subheader("🎯 Savings Goal Tracker")
 
-with col2:
-    st.metric(
-        "Spending Change",
-        f"₹{spending_difference:,.2f}",
-        delta_color="inverse"
-    )
+    savings_progress = amount_saved / savings_goal if savings_goal > 0 else 0
+    remaining_savings = max(savings_goal - amount_saved, 0)
+
+    save_col1, save_col2, save_col3 = st.columns(3)
+    save_col1.metric("🎯 Savings Target", f"₹{savings_goal:,.2f}")
+    save_col2.metric("💰 Amount Saved", f"₹{amount_saved:,.2f}")
+    save_col3.metric("📌 Amount Remaining", f"₹{remaining_savings:,.2f}")
+
+    st.write("**Savings Progress**")
+    st.progress(min(savings_progress, 1.0))
+    st.caption(f"{savings_progress * 100:.1f}% of your savings goal completed")
+
+    if amount_saved >= savings_goal:
+        st.success("Congratulations! You have achieved your savings goal!")
+    else:
+        st.info(f"You need ₹{remaining_savings:,.2f} more to reach your goal.")
     # ---------- FILTERS ----------
     st.subheader("🔎 Filter Expenses")
 
@@ -292,7 +429,74 @@ with col2:
         f"{len(filtered_df)} transactions found | "
         f"Filtered total: ₹{filtered_df['amount'].sum():,.2f}"
     )
+        # ---------- CATEGORY-WISE BUDGET ----------
+    st.subheader("📂 Category-wise Budget")
 
+    with st.expander("Set and view category budgets", expanded=True):
+        with st.form("category_budget_form"):
+            category_budgets = {}
+
+            for category in CATEGORIES:
+                budget_row = conn.execute(
+                    "SELECT setting_value FROM settings WHERE setting_key = ?",
+                    (f"budget_{category}",)
+                ).fetchone()
+
+                current_category_budget = (
+                    float(budget_row[0]) if budget_row else 0.0
+                )
+
+                category_budgets[category] = st.number_input(
+                    f"{category} budget (₹)",
+                    min_value=0.0,
+                    value=current_category_budget,
+                    step=500.0,
+                    key=f"category_budget_input_{category}"
+                )
+
+            save_category_budgets = st.form_submit_button(
+                "Save Category Budgets"
+            )
+
+            if save_category_budgets:
+                for category, budget in category_budgets.items():
+                    conn.execute("""
+                        INSERT OR REPLACE INTO settings
+                        (setting_key, setting_value)
+                        VALUES (?, ?)
+                    """, (f"budget_{category}", budget))
+
+                conn.commit()
+                st.success("Category budgets saved!")
+                st.rerun()
+
+                st.write("**Category Spending**")
+
+        for category in CATEGORIES:
+            spent = float(
+                filtered_df.loc[
+                    filtered_df["category"] == category, "amount"
+                ].sum()
+            )
+            budget = float(category_budgets.get(category, 0.0))
+
+            st.write(f"**{category}:** ₹{spent:,.2f} spent")
+
+            if budget > 0:
+                progress = spent / budget
+                remaining = budget - spent
+
+                st.progress(min(progress, 1.0))
+                st.caption(
+                    f"₹{budget:,.2f} budget | "
+                    f"{progress * 100:.1f}% used | "
+                    f"₹{remaining:,.2f} remaining"
+                )
+
+                if spent > budget:
+                    st.warning(f"{category} budget exceeded!")
+            else:
+                st.caption("No budget set for this category.")
     # ---------- CHARTS ----------
     st.subheader("📈 Spending Analytics")
 
@@ -375,6 +579,21 @@ with col2:
     st.subheader("📋 Expense History")
 
     display_df = filtered_df.copy()
+    search_text = st.text_input(
+        "🔍 Search expense by category or description",
+        placeholder="Type a category or description..."
+    )
+
+    if search_text:
+        search_mask = (
+            display_df["category"].astype(str).str.contains(
+                search_text, case=False, na=False
+            )
+            | display_df["description"].astype(str).str.contains(
+                search_text, case=False, na=False
+            )
+        )
+        display_df = display_df[search_mask]
     display_df["expense_date"] = (
         display_df["expense_date"].dt.strftime("%Y-%m-%d")
     )
